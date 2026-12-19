@@ -411,6 +411,12 @@ impl WidgetConfig {
         non_empty(self.password.as_deref()).ok_or_else(|| config_error(name, "missing password"))
     }
 
+    /// Optional named page (`"page": "Réseau"`): a trimmed, non-empty string. Absent, blank or non-string values mean
+    /// the widget takes part in automatic pagination; unknown extra fields are kept untouched for serialization.
+    pub fn page_name(&self) -> Option<&str> {
+        self.extra_text("page")
+    }
+
     fn extra_text(&self, key: &str) -> Option<&str> {
         self.extra.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty())
     }
@@ -1676,5 +1682,25 @@ mod tests {
             assert!(err.detail.contains(key), "detail {:?} should mention {key:?}", err.detail);
             assert!(!err.detail.contains("example-secret-token"), "header values are never echoed: {}", err.detail);
         }
+    }
+
+    #[test]
+    fn page_field_is_optional_trimmed_and_preserved_in_extra() {
+        let config = parse_config(
+            r#"{"widgets":[
+                {"type":"http","name":"NAS","url":"http://nas.test","page":"  Maison  "},
+                {"type":"http","name":"Routeur","url":"http://router.test","page":""},
+                {"type":"http","name":"Imprimante","url":"http://printer.test","page":3},
+                {"type":"http","name":"Autre","url":"http://other.test"}
+            ]}"#,
+        )
+        .unwrap();
+        let pages: Vec<Option<&str>> = config.widgets.iter().map(WidgetConfig::page_name).collect();
+        assert_eq!(pages, [Some("Maison"), None, None, None]);
+        // the raw value stays in the flattened unknown fields, so a later serialization keeps it
+        assert_eq!(config.widgets[0].extra.get("page").and_then(|v| v.as_str()), Some("  Maison  "));
+        assert_eq!(config.widgets[1].extra.get("page").and_then(|v| v.as_str()), Some(""));
+        let json = serde_json::to_string(&config.widgets[0]).unwrap();
+        assert!(json.contains("\"page\":\"  Maison  \""), "{json}");
     }
 }

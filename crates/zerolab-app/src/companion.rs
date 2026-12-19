@@ -7,6 +7,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zerolab_core::widget::{Health, WidgetState};
+use zerolab_ui::tiles::{page_of, paginate};
 use zerolab_ui::{tr, Fonts, Painter, Str};
 use zerostack_platform::Canvas;
 
@@ -42,9 +43,23 @@ fn rank(health: Health) -> u8 {
 }
 
 /// The most severe tile (down before warning before ok); ties keep the first one.
+#[cfg(test)]
 pub fn most_severe(states: &[WidgetState]) -> Option<(usize, &WidgetState)> {
     let mut best: Option<(usize, &WidgetState)> = None;
     for (index, state) in states.iter().enumerate() {
+        let better = best.is_none_or(|(_, current)| rank(state.health) > rank(current.health));
+        if better {
+            best = Some((index, state));
+        }
+    }
+    best
+}
+
+/// The most severe tile among `indices` (down before warning before ok); ties keep the first in display order.
+pub fn most_severe_in<'a>(states: &'a [WidgetState], indices: &[usize]) -> Option<(usize, &'a WidgetState)> {
+    let mut best: Option<(usize, &WidgetState)> = None;
+    for &index in indices {
+        let Some(state) = states.get(index) else { continue };
         let better = best.is_none_or(|(_, current)| rank(state.health) > rank(current.health));
         if better {
             best = Some((index, state));
@@ -75,6 +90,17 @@ pub fn draw_mire(canvas: &mut Canvas) {
     }
 }
 
+/// Title-bar subtitle of the companion: the selected page's name when it has one, and `N/M` whenever there is more
+/// than one page (the same page model as the external 320x240 dashboard).
+fn page_subtitle(page: Option<&zerolab_ui::tiles::Page>, current: usize, total: usize) -> String {
+    match (page.and_then(|p| p.name.as_deref()), total > 1) {
+        (Some(name), true) => format!("{name} {}/{}", current + 1, total),
+        (Some(name), false) => name.to_string(),
+        (None, true) => format!("{}/{}", current + 1, total),
+        (None, false) => String::new(),
+    }
+}
+
 /// Draws the companion view: family frame, title bar with health counts and language key, the most severe tile
 /// as a surface card and a footer with the last update time and the `E` reminder.
 pub fn draw(canvas: &mut Canvas, fonts: &Fonts, app: &App, names: &[String], states: &[WidgetState], last_update: Option<SystemTime>) {
@@ -87,10 +113,19 @@ pub fn draw(canvas: &mut Canvas, fonts: &Fonts, app: &App, names: &[String], sta
     // Only tiles that have a name count, like the dashboard entries.
     let count = names.len().min(states.len());
     let c = counts(&states[..count]);
-    p.bar_counts(tr(app.lang, Str::Title), "", app.lang.code(), [c.ok, c.warn, c.down]);
+    // Same pagination as the external 320x240 dashboard (and its current mode): the companion shows the selected
+    // tile's page, its name and `N/M`, and the most severe tile of that page.
+    let page_names: Vec<Option<&str>> =
+        (0..count).map(|i| app.configs.get(i).and_then(|c| c.as_ref()).and_then(|c| c.page_name())).collect();
+    let pages = paginate(&page_names, app.mode, app.h);
+    let selected = app.selected_index(count);
+    let current_page = selected.and_then(|index| page_of(&pages, index)).unwrap_or(0);
+    let page = pages.get(current_page);
+    let subtitle = page_subtitle(page, current_page, pages.len());
+    p.bar_counts(tr(app.lang, Str::Title), &subtitle, app.lang.code(), [c.ok, c.warn, c.down]);
 
     let (content_x, content_y, content_w, content_h) = p.body();
-    let severe = most_severe(states);
+    let severe = page.and_then(|page| most_severe_in(&states[..count], &page.indices));
     let border = severe.map_or(p.theme.border, |(_, state)| p.theme.health(state.health));
     let lw = 2;
     p.rect(content_x, content_y, content_w, content_h, border);
@@ -210,6 +245,40 @@ mod tests {
         let mut empty = Canvas::new(320, 170, 0);
         draw(&mut empty, &fonts, &app, &[], &[], None);
         assert!(empty.to_rgb565().iter().any(|b| *b != 0));
+    }
+
+    #[test]
+    fn companion_page_subtitle_and_worst_tile_follow_the_external_pagination() {
+        let page_named = zerolab_ui::tiles::Page { name: Some("Réseau".into()), indices: vec![0] };
+        let page_plain = zerolab_ui::tiles::Page { name: None, indices: vec![0] };
+        assert_eq!(page_subtitle(None, 0, 1), "");
+        assert_eq!(page_subtitle(Some(&page_named), 0, 1), "Réseau");
+        assert_eq!(page_subtitle(None, 1, 3), "2/3");
+        assert_eq!(page_subtitle(Some(&page_named), 2, 3), "Réseau 3/3");
+        assert_eq!(page_subtitle(Some(&page_plain), 0, 2), "1/2");
+
+        // 14 tiles: the external grid pages are 9 + 5 (320x240), so the companion shows the page of the selected
+        // global tile's most severe entry, not the worst of the whole dashboard.
+        let names: Vec<String> = (0..14).map(|i| format!("w{i}")).collect();
+        let mut states = vec![state(Health::Ok, "1"); 14];
+        states[0] = state(Health::Down, "first page");
+        states[10] = state(Health::Warn, "second page");
+        let mut app = App::new(Lang::En, ThemeKind::Dark, Mode::Grid, 240, vec![None; 14]);
+        let fonts = Fonts::fallback();
+        let at = Some(UNIX_EPOCH + Duration::from_secs(3_723));
+        let mut first = Canvas::new(320, 170, 0);
+        draw(&mut first, &fonts, &app, &names, &states, at);
+        app.selected = 12; // second page (indices 9..13)
+        let mut second = Canvas::new(320, 170, 0);
+        draw(&mut second, &fonts, &app, &names, &states, at);
+        assert_ne!(first.to_rgb565(), second.to_rgb565(), "the companion follows the selected page");
+        // Selected index 12 lies on page 2; only that page's warning tile is shown (not the first-page down tile).
+        let pages = paginate(&names.iter().map(|_| None).collect::<Vec<_>>(), app.mode, app.h);
+        assert_eq!(pages.iter().map(|p| p.len()).collect::<Vec<_>>(), [9, 5]);
+        let selected_page = page_of(&pages, app.selected_index(14).unwrap()).unwrap();
+        assert_eq!(selected_page, 1);
+        let (worst_index, worst) = most_severe_in(&states[..14], &pages[selected_page].indices).unwrap();
+        assert_eq!((worst_index, worst.health), (10, Health::Warn));
     }
 
     #[test]

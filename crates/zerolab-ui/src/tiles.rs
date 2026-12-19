@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! The home screen: the family frame, a title bar with the health counts and the language key, either a 3x2 grid of
-//! 6 tiles or a list of 7 rows, a footer of key caps and a help page. The frame and the bars keep the reference
-//! thickness on both the 320x170 built-in screen and the 320x240 external panel; only the body grows.
+//! The home screen: the family frame, a title bar with the health counts and the language key, either a 3-column
+//! paginated grid of tiles or a paginated list, a footer of key caps and a help page. The frame and the bars keep the
+//! reference thickness on both the 320x170 built-in screen and the 320x240 external panel; only the body grows, so
+//! the external panel fits a 3x3 grid (9 tiles) while the built-in screen fits 3x2 (6 tiles).
 
 use crate::font::Fonts;
 use crate::i18n::{tr, Lang, Str};
@@ -10,21 +11,147 @@ use crate::style::{ThemeKind, CONTENT_TOP, FOOT_H, INSET};
 use zerolab_core::widget::{Health, WidgetState};
 use zerostack_platform::Canvas;
 
-/// Tiles on a grid page (3 columns x 2 rows).
+/// Tiles on a grid page at the reference 320x170 size (3 columns x 2 rows); taller screens add rows.
 pub const GRID_TILES: usize = 6;
-/// Rows on a list page.
+/// Rows on a list page at the reference 320x170 size; taller screens add rows.
 pub const LIST_ROWS: usize = 7;
+/// Width of the CardputerZero panels the app is laid out for (both screens are 320 wide).
+const PANEL_W: i32 = 320;
 
-/// One tile of the dashboard: the widget's name and its latest state.
+/// One tile of the dashboard: the widget's name, its latest state and the optional named page it belongs to.
 pub struct Entry<'a> {
     pub name: &'a str,
     pub state: &'a WidgetState,
+    pub page: Option<&'a str>,
 }
 
 impl<'a> Entry<'a> {
     pub fn new(name: &'a str, state: &'a WidgetState) -> Self {
-        Self { name, state }
+        Self { name, state, page: None }
     }
+
+    /// A tile assigned to a named page (blank names are ignored).
+    pub fn named(name: &'a str, state: &'a WidgetState, page: &'a str) -> Self {
+        Self::new(name, state).with_page(Some(page))
+    }
+
+    pub fn with_page(mut self, page: Option<&'a str>) -> Self {
+        self.page = page.map(str::trim).filter(|name| !name.is_empty());
+        self
+    }
+}
+
+/// One displayed page: its optional name and the global indices of its entries, in display order.
+///
+/// Named pages come first in order of first appearance (widgets sharing a name are grouped together, even when
+/// separated in `config.json`). Widgets without a page are collected afterwards into automatic pages filled in
+/// configuration order. A named page larger than one screen is split into consecutive pages keeping the same name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub name: Option<String>,
+    pub indices: Vec<usize>,
+}
+
+impl Page {
+    pub fn len(&self) -> usize {
+        self.indices.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty()
+    }
+}
+
+/// Grid rows derived from the actual tile layout: add a row while a tile stays at least half as tall as wide.
+fn grid_rows(body_w: i32, body_h: i32) -> i32 {
+    const COLS: i32 = 3;
+    const GAP: i32 = 3;
+    let tile_w = ((body_w - (COLS - 1) * GAP) / COLS).max(1);
+    let mut rows = 1;
+    while rows < 12 {
+        let candidate = rows + 1;
+        let tile_h = (body_h - (candidate - 1) * GAP) / candidate;
+        if tile_h <= 0 || tile_h * 2 < tile_w {
+            break;
+        }
+        rows = candidate;
+    }
+    rows
+}
+
+/// List rows derived from the row geometry: add rows while a row keeps at least one twentieth of the body width
+/// (at 320x170 this gives exactly the historical 7 rows; the 320x240 panel gets 11).
+fn list_rows(body_w: i32, body_h: i32) -> i32 {
+    const ROW_GAP: i32 = 2;
+    let min_row_h = (body_w / 20).max(8);
+    let mut rows = 1;
+    while rows < 32 {
+        let candidate = rows + 1;
+        let row_h = (body_h - (candidate - 1) * ROW_GAP) / candidate;
+        if row_h < min_row_h {
+            break;
+        }
+        rows = candidate;
+    }
+    rows
+}
+
+/// How many tiles or rows fit on one page for a screen of height `h` (panel width 320).
+pub fn page_capacity(mode: Mode, h: i32) -> usize {
+    page_capacity_on(mode, PANEL_W, h)
+}
+
+/// How many tiles or rows fit on one page for an arbitrary canvas size.
+pub fn page_capacity_on(mode: Mode, w: i32, h: i32) -> usize {
+    let m = Metrics::new(w, h);
+    let capacity = match mode {
+        Mode::Grid => 3 * grid_rows(m.body_w, m.body_h),
+        Mode::List => list_rows(m.body_w, m.body_h),
+    };
+    (capacity.max(1)) as usize
+}
+
+/// Splits entries into pages using the capacity of a 320-wide screen of height `h`.
+pub fn paginate(page_names: &[Option<&str>], mode: Mode, h: i32) -> Vec<Page> {
+    paginate_with_capacity(page_names, page_capacity(mode, h))
+}
+
+/// Splits entries into pages with an explicit page capacity.
+pub fn paginate_with_capacity(page_names: &[Option<&str>], capacity: usize) -> Vec<Page> {
+    let capacity = capacity.max(1);
+    let mut named: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut automatic: Vec<usize> = Vec::new();
+    for (index, raw) in page_names.iter().enumerate() {
+        match raw.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => {
+                if let Some((_, indices)) = named.iter_mut().find(|(existing, _)| existing == name) {
+                    indices.push(index);
+                } else {
+                    named.push((name.to_string(), vec![index]));
+                }
+            }
+            None => automatic.push(index),
+        }
+    }
+    let mut pages = Vec::new();
+    for (name, indices) in named {
+        for chunk in indices.chunks(capacity) {
+            pages.push(Page { name: Some(name.clone()), indices: chunk.to_vec() });
+        }
+    }
+    for chunk in automatic.chunks(capacity) {
+        pages.push(Page { name: None, indices: chunk.to_vec() });
+    }
+    pages
+}
+
+/// The index of the page holding the entry with global index `index`.
+pub fn page_of(pages: &[Page], index: usize) -> Option<usize> {
+    pages.iter().position(|page| page.indices.contains(&index))
+}
+
+pub fn page_names<'a>(entries: &'a [Entry<'a>]) -> Vec<Option<&'a str>> {
+    entries.iter().map(|entry| entry.page).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,17 +227,108 @@ pub fn draw(canvas: &mut Canvas, fonts: &Fonts, view: &View) {
         draw_help(&mut p, &m, view);
         return;
     }
-    let subtitle = tr(
+    let page_names = page_names(view.entries);
+    let pages = paginate_with_capacity(&page_names, page_capacity_on(view.mode, m.w, m.h));
+    let selected = if view.entries.is_empty() { 0 } else { view.selected.min(view.entries.len() - 1) };
+    let current_page = page_of(&pages, selected).unwrap_or(0);
+    let page_name = pages.get(current_page).and_then(|page| page.name.as_deref());
+    let subtitle = page_subtitle(
+        p.fonts,
         view.lang,
-        match view.mode {
+        view.mode,
+        page_name,
+        current_page,
+        pages.len(),
+        subtitle_avail(&m, p.fonts, view.lang, view.entries),
+    );
+    p.bar_counts(tr(view.lang, Str::Title), &subtitle, view.lang.code(), counts(view.entries));
+    match view.mode {
+        Mode::Grid => draw_grid(&mut p, &m, view, &pages, selected),
+        Mode::List => draw_list(&mut p, &m, view, &pages, selected),
+    }
+}
+
+/// Available width for the title-bar subtitle between the title and the health counts.
+fn subtitle_avail(m: &Metrics, fonts: &Fonts, lang: Lang, entries: &[Entry]) -> i32 {
+    let code = lang.code().to_uppercase();
+    let kw = fonts.width("F2", 9, false) + 8;
+    let lang_x = m.w - INSET - 6 - kw - 3 - fonts.width(&code, 9, false);
+    let c = counts(entries);
+    let mut counts_w = 0;
+    for (i, n) in c.iter().enumerate() {
+        if i > 0 {
+            counts_w += 7;
+        }
+        counts_w += 6 + 2 + fonts.width(&n.to_string(), 9, true);
+    }
+    let right = lang_x - 8 - counts_w - 6;
+    let sx = m.body_x + 22 + fonts.width(tr(lang, Str::Title), 12, true) + 8;
+    (right - sx).max(0)
+}
+
+/// Title-bar subtitle: mode, optional page name when it fits (otherwise the name replaces the mode), and `N/M` when
+/// the dashboard has more than one page. With a single unnamed page it is exactly the mode label, as before.
+fn page_subtitle(fonts: &Fonts, lang: Lang, mode: Mode, name: Option<&str>, current: usize, total: usize, avail: i32) -> String {
+    let mode_text = tr(
+        lang,
+        match mode {
             Mode::Grid => Str::ModeGrid,
             Mode::List => Str::ModeList,
         },
     );
-    p.bar_counts(tr(view.lang, Str::Title), subtitle, view.lang.code(), counts(view.entries));
-    match view.mode {
-        Mode::Grid => draw_grid(&mut p, &m, view),
-        Mode::List => draw_list(&mut p, &m, view),
+    let indicator = (total > 1).then(|| format!("{}/{}", current + 1, total));
+    let name = name.map(str::trim).filter(|name| !name.is_empty());
+    let fits = |text: &str| fonts.width(text, 10, false) <= avail;
+    // `Fonts::clip` can still be wider than `max_w` when even "..." does not fit; never return an overflowing string.
+    let clip = |text: &str, max_w: i32| {
+        if max_w <= 0 {
+            return String::new();
+        }
+        let clipped = fonts.clip(text, 10, false, max_w);
+        if fonts.width(&clipped, 10, false) <= max_w {
+            clipped
+        } else {
+            String::new()
+        }
+    };
+    match (name, indicator) {
+        (None, None) => mode_text.to_string(),
+        (None, Some(ind)) => {
+            let text = format!("{mode_text} {ind}");
+            if fits(&text) {
+                return text;
+            }
+            // Even on a very narrow canvas the `N/M` indicator stays visible when there is room for it.
+            let suffix = format!(" {ind}");
+            let suffix_w = fonts.width(&suffix, 10, false);
+            if suffix_w < avail {
+                format!("{}{suffix}", clip(mode_text, avail - suffix_w))
+            } else {
+                clip(&text, avail)
+            }
+        }
+        (Some(name), None) => {
+            let both = format!("{mode_text} · {name}");
+            if fits(&both) {
+                both
+            } else {
+                clip(name, avail)
+            }
+        }
+        (Some(name), Some(ind)) => {
+            let both = format!("{mode_text} · {name} {ind}");
+            if fits(&both) {
+                return both;
+            }
+            // Too long: the page name replaces the mode, and the indicator always stays visible.
+            let suffix = format!(" {ind}");
+            let suffix_w = fonts.width(&suffix, 10, false);
+            if suffix_w < avail {
+                format!("{}{suffix}", clip(name, avail - suffix_w))
+            } else {
+                clip(&both, avail)
+            }
+        }
     }
 }
 
@@ -127,8 +345,8 @@ fn counts(entries: &[Entry]) -> [usize; 3] {
     c
 }
 
-/// The dashboard footer: every key that acts on the grid or the list, kept short enough to stay at full size
-/// on 320x170. Help (H) is listed on the help page itself.
+/// The dashboard footer on a single page: every key that acts on the grid or the list, kept short enough to stay at
+/// full size on 320x170. Help (H) is listed on the help page itself.
 const FOOTER_HINTS: [(&str, Str); 6] = [
     ("←→↑↓", Str::HintMove),
     ("Enter", Str::HintView),
@@ -138,28 +356,40 @@ const FOOTER_HINTS: [(&str, Str); 6] = [
     ("T", Str::HintTheme),
 ];
 
-fn draw_grid(p: &mut Painter, m: &Metrics, view: &View) {
-    p.footer(&FOOTER_HINTS, view.lang);
+/// The multi-page footer: page navigation (Tab, 1-9) plus the mode/theme keys, kept to five hints so it stays
+/// readable at 320x170 in every language. The help page lists every key.
+const PAGED_FOOTER_HINTS: [(&str, Str); 5] =
+    [("←→↑↓", Str::HintMove), ("Tab", Str::HintPage), ("1-9", Str::HintPages), ("L", Str::HintMode), ("T", Str::HintTheme)];
+
+fn footer_hints(paged: bool) -> &'static [(&'static str, Str)] {
+    if paged {
+        &PAGED_FOOTER_HINTS
+    } else {
+        &FOOTER_HINTS
+    }
+}
+
+fn draw_grid(p: &mut Painter, m: &Metrics, view: &View, pages: &[Page], selected: usize) {
+    p.footer(footer_hints(pages.len() > 1), view.lang);
     if view.entries.is_empty() {
         draw_empty(p, m, view.lang);
         return;
     }
     let cols = 3i32;
-    let rows = 2i32;
+    let rows = grid_rows(m.body_w, m.body_h);
     let gap = 3;
     let tile_w = (m.body_w - (cols - 1) * gap) / cols;
     let tile_h = (m.body_h - (rows - 1) * gap) / rows;
-    let selected = view.selected.min(view.entries.len() - 1);
-    let page = selected / GRID_TILES;
-    let first = page * GRID_TILES;
-    for slot in 0..GRID_TILES {
-        let i = first + slot;
+    let slots = (cols * rows) as usize;
+    let current = page_of(pages, selected).unwrap_or(0);
+    let page = &pages[current];
+    for slot in 0..slots {
         let col = (slot as i32) % cols;
         let row = (slot as i32) / cols;
         let x = m.body_x + col * (tile_w + gap);
         let y = m.body_y + row * (tile_h + gap);
-        match view.entries.get(i) {
-            Some(e) => draw_tile(p, x, y, tile_w, tile_h, e, i == selected),
+        match page.indices.get(slot).and_then(|&i| view.entries.get(i).map(|e| (i, e))) {
+            Some((i, e)) => draw_tile(p, x, y, tile_w, tile_h, e, i == selected),
             None => p.card(x, y, tile_w, tile_h, p.theme.border, p.theme.bar),
         }
     }
@@ -251,22 +481,22 @@ fn cut_at_word(fonts: &Fonts, text: &str, px: u32, bold: bool, max_w: i32) -> St
     }
 }
 
-fn draw_list(p: &mut Painter, m: &Metrics, view: &View) {
-    p.footer(&FOOTER_HINTS, view.lang);
+fn draw_list(p: &mut Painter, m: &Metrics, view: &View, pages: &[Page], selected: usize) {
+    p.footer(footer_hints(pages.len() > 1), view.lang);
     if view.entries.is_empty() {
         draw_empty(p, m, view.lang);
         return;
     }
-    let rows = LIST_ROWS as i32;
+    let rows = list_rows(m.body_w, m.body_h);
     let row_gap = 2;
     let row_h = ((m.body_h - (rows - 1) * row_gap) / rows).max(8);
-    let selected = view.selected.min(view.entries.len() - 1);
-    let first = if selected >= LIST_ROWS { selected + 1 - LIST_ROWS } else { 0 };
     let bar_w = ((m.body_w as f32 * 0.010).round() as i32).max(2);
     let pad = ((row_h as f32 * 0.12).round() as i32).max(2);
-    for slot in 0..LIST_ROWS {
-        let i = first + slot;
-        let Some(e) = view.entries.get(i) else { break };
+    let current = page_of(pages, selected).unwrap_or(0);
+    let page = &pages[current];
+    for slot in 0..rows as usize {
+        let Some(&i) = page.indices.get(slot) else { break };
+        let Some(e) = view.entries.get(i) else { continue };
         let y = m.body_y + slot as i32 * (row_h + row_gap);
         let chosen = i == selected;
         let bw = if chosen { 2 } else { 1 };
@@ -478,10 +708,14 @@ mod tests {
         assert_eq!(keys, ["←→↑↓", "Enter", "K", "E", "L", "T"]);
         let labels: Vec<Str> = FOOTER_HINTS.iter().map(|(_, l)| *l).collect();
         assert_eq!(labels, [Str::HintMove, Str::HintView, Str::HintTest, Str::HintExternal, Str::HintMode, Str::HintTheme]);
+        let paged_keys: Vec<&str> = PAGED_FOOTER_HINTS.iter().map(|(k, _)| *k).collect();
+        assert_eq!(paged_keys, ["←→↑↓", "Tab", "1-9", "L", "T"]);
+        let paged_labels: Vec<Str> = PAGED_FOOTER_HINTS.iter().map(|(_, l)| *l).collect();
+        assert_eq!(paged_labels, [Str::HintMove, Str::HintPage, Str::HintPages, Str::HintMode, Str::HintTheme]);
         // the help lists every key, including the ; . , / keys printed under the arrows
         for lang in [Lang::Fr, Lang::En, Lang::Ja, Lang::Zh] {
             let help = tr(lang, Str::HelpBody);
-            for token in ["←→↑↓", "F Z X C", "Enter", "K", "E", "L", "T", "H", "Esc"] {
+            for token in ["←→↑↓", "F Z X C", "Enter", "K", "E", "L", "T", "H", "Esc", "Tab", "1-9", ","] {
                 assert!(help.contains(token), "{lang:?}: {token:?} missing from {help}");
             }
         }
@@ -509,6 +743,9 @@ mod tests {
                 let px = p.footer_px(&FOOTER_HINTS, lang);
                 assert!(px >= 7, "{lang:?} {w}x{h}: footer shrinks to {px}px");
                 assert!(p.footer_width(&FOOTER_HINTS, lang, px) <= p.inner_w() - 12, "{lang:?} {w}x{h}");
+                let px = p.footer_px(&PAGED_FOOTER_HINTS, lang);
+                assert!(px >= 7, "{lang:?} {w}x{h}: paged footer shrinks to {px}px");
+                assert!(p.footer_width(&PAGED_FOOTER_HINTS, lang, px) <= p.inner_w() - 12, "{lang:?} {w}x{h}");
             }
             // the help body keeps every line above the footer at a readable size
             for (w, h) in [(320, 170), (320, 240)] {
@@ -532,9 +769,124 @@ mod tests {
                 assert!(m.body_y + 2 + lines.len() as i32 * lh <= m.footer_y() - 2, "{lang:?} {w}x{h}");
                 assert!(lines.len() <= 7, "{lang:?} {w}x{h}: {} lines", lines.len());
                 let joined = lines.join(" ");
-                for token in ["←→↑↓", "F", "Z", "X", "K", "E", "L", "T", "Enter", "Esc"] {
+                for token in ["←→↑↓", "F", "Z", "X", "K", "E", "L", "T", "Enter", "Esc", "Tab", "1-9", ","] {
                     assert!(joined.contains(token), "{lang:?} {w}x{h}: {token:?} in {joined}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn page_capacities_follow_the_actual_layout() {
+        // 3 columns x 2 rows on the built-in 320x170 screen, 3x3 on the external 320x240 panel.
+        assert_eq!(page_capacity(Mode::Grid, 170), 6);
+        assert_eq!(page_capacity(Mode::Grid, 240), 9);
+        // 7 list rows at 170 and more at 240, derived from the same body geometry.
+        assert_eq!(page_capacity(Mode::List, 170), 7);
+        assert!(page_capacity(Mode::List, 240) > 7);
+        assert_eq!(page_capacity_on(Mode::Grid, 320, 1), 3, "at least one row on tiny screens");
+        assert_eq!(page_capacity_on(Mode::List, 1, 1), 1);
+    }
+
+    #[test]
+    fn paginate_partitions_tiles_into_full_pages_and_a_remainder() {
+        for (count, expected) in [(0usize, vec![]), (1, vec![1]), (6, vec![6]), (7, vec![6, 1]), (13, vec![6, 6, 1]), (14, vec![6, 6, 2])] {
+            let names = vec![None; count];
+            let pages = paginate(&names, Mode::Grid, 170);
+            assert_eq!(pages.iter().map(Page::len).collect::<Vec<_>>(), expected, "{count} tiles");
+            let flat: Vec<usize> = pages.iter().flat_map(|p| p.indices.iter().copied()).collect();
+            assert_eq!(flat, (0..count).collect::<Vec<_>>(), "{count} tiles keep config order");
+            assert!(pages.iter().all(|p| p.name.is_none()), "{count} unnamed");
+            for (index, _) in names.iter().enumerate() {
+                let page = page_of(&pages, index).expect("every entry belongs to a page");
+                assert!(pages[page].indices.contains(&index));
+            }
+        }
+        // The taller external panel fits 9 tiles per page (14 -> 9 + 5).
+        let pages = paginate(&vec![None; 14], Mode::Grid, 240);
+        assert_eq!(pages.iter().map(Page::len).collect::<Vec<_>>(), [9, 5]);
+        // List pages: 7 rows at 170 (14 -> 7 + 7), more on 240 (14 -> 11 + 3).
+        let list170 = paginate(&vec![None; 14], Mode::List, 170);
+        assert_eq!(list170.iter().map(Page::len).collect::<Vec<_>>(), [7, 7]);
+        let cap240 = page_capacity(Mode::List, 240);
+        let list240 = paginate(&vec![None; 14], Mode::List, 240);
+        assert_eq!(list240.iter().map(Page::len).collect::<Vec<_>>(), [cap240.min(14), 14 - cap240.min(14)]);
+        assert!(paginate(&[], Mode::Grid, 170).is_empty());
+        assert_eq!(page_of(&[], 0), None);
+    }
+
+    #[test]
+    fn named_pages_group_by_first_appearance_before_automatic_pages() {
+        let names = [Some("B"), None, Some("A"), Some("B"), None, Some("A"), None, None];
+        let pages = paginate_with_capacity(&names, 3);
+        assert_eq!(
+            pages,
+            [
+                Page { name: Some("B".into()), indices: vec![0, 3] },
+                Page { name: Some("A".into()), indices: vec![2, 5] },
+                Page { name: None, indices: vec![1, 4, 6] },
+                Page { name: None, indices: vec![7] },
+            ]
+        );
+        // Whitespace-only names are automatic; names are trimmed before grouping.
+        let trimmed = [Some("  Maison "), None, Some("Maison"), Some("   ")];
+        let pages = paginate_with_capacity(&trimmed, 6);
+        assert_eq!(pages, [Page { name: Some("Maison".into()), indices: vec![0, 2] }, Page { name: None, indices: vec![1, 3] },]);
+        // A named page larger than the screen is split, keeping its name on every chunk.
+        let big = vec![Some("Réseau"); 5];
+        let pages = paginate_with_capacity(&big, 2);
+        assert_eq!(pages.iter().map(|p| p.name.as_deref()).collect::<Vec<_>>(), [Some("Réseau"), Some("Réseau"), Some("Réseau")]);
+        assert_eq!(pages.iter().map(Page::len).collect::<Vec<_>>(), [2, 2, 1]);
+        // Entry::named / with_page trim and ignore blank names.
+        let states = sample();
+        let e = Entry::named("x", &states[0], "  ");
+        assert_eq!(e.page, None);
+        let e = Entry::named("x", &states[0], " Réseau ");
+        assert_eq!(e.page, Some("Réseau"));
+        // Mixed named + automatic on the 320x170 layout (capacity 6).
+        let mixed = [Some("Réseau"), None, Some("Maison"), None, Some("Réseau"), None, Some("Maison"), None];
+        let pages = paginate(&mixed, Mode::Grid, 170);
+        assert_eq!(
+            pages,
+            [
+                Page { name: Some("Réseau".into()), indices: vec![0, 4] },
+                Page { name: Some("Maison".into()), indices: vec![2, 6] },
+                Page { name: None, indices: vec![1, 3, 5, 7] },
+            ]
+        );
+    }
+
+    #[test]
+    fn title_subtitle_shows_mode_page_name_and_indicator_without_overflow() {
+        let f = Fonts::fallback();
+        let avail = 120;
+        // Single unnamed page: exactly the historical mode label.
+        assert_eq!(page_subtitle(&f, Lang::Fr, Mode::Grid, None, 0, 1, avail), "Grille");
+        assert_eq!(page_subtitle(&f, Lang::En, Mode::List, None, 0, 1, avail), "List");
+        // More than one page: mode + N/M.
+        let multi = page_subtitle(&f, Lang::En, Mode::Grid, None, 1, 3, avail);
+        assert!(multi.contains("Grid") && multi.ends_with("2/3"), "{multi:?}");
+        // Named page: mode and name together when they fit.
+        let named = page_subtitle(&f, Lang::En, Mode::Grid, Some("Maison"), 0, 1, avail);
+        assert!(named.contains("Grid") && named.contains("Maison"), "{named:?}");
+        // With an indicator too: indicator always survives, long names replace the mode.
+        let full = page_subtitle(&f, Lang::En, Mode::Grid, Some("Maison"), 0, 2, avail);
+        assert!(full.ends_with("1/2"), "{full:?}");
+        assert!(f.width(&full, 10, false) <= avail, "{full:?}");
+        let short = page_subtitle(&f, Lang::En, Mode::Grid, Some("Lab"), 0, 2, avail);
+        assert!(short.contains("Grid") && short.contains("Lab") && short.ends_with("1/2"), "{short:?}");
+        let narrow = page_subtitle(&f, Lang::En, Mode::Grid, Some("A very long page name indeed"), 2, 5, 60);
+        assert!(narrow.ends_with("3/5"), "{narrow:?}");
+        assert!(f.width(&narrow, 10, false) <= 60, "{narrow:?}");
+        // Unnamed, narrower than the indicator: the mode is clipped before the indicator.
+        let tight = page_subtitle(&f, Lang::En, Mode::Grid, None, 2, 5, 40);
+        assert!(tight.ends_with("3/5"), "{tight:?}");
+        assert!(f.width(&tight, 10, false) <= 40, "{tight:?}");
+        // Pathologically narrow: nothing overflows the title bar.
+        for avail in [1, 5, 10, 25] {
+            for name in [None, Some("A very long page name indeed")] {
+                let text = page_subtitle(&f, Lang::En, Mode::Grid, name, 2, 5, avail);
+                assert!(f.width(&text, 10, false) <= avail, "{avail} {name:?}: {text:?}");
             }
         }
     }
@@ -550,9 +902,11 @@ mod tests {
         let c = render(320, 170, &view, &fonts);
         let h = hash_rgb565(&c);
         assert_eq!(h, 0x016f_a9d8_f324_d1f5, "hash={h:#018x}");
+        // The 320x240 panel now uses its third derived grid row (9 tiles per page), so its historical hash
+        // necessarily changed; it stays pinned to catch any further unintended visual drift.
         let tall = render(320, 240, &view, &fonts);
         let h240 = hash_rgb565(&tall);
-        assert_eq!(h240, 0x185e_2fe8_bc75_10ad, "hash240={h240:#018x}");
+        assert_eq!(h240, 0x4334_9cf9_8e17_bb11, "hash240={h240:#018x}");
     }
 
     #[test]

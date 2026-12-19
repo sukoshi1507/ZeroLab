@@ -8,6 +8,7 @@ use zerolab_core::config::WidgetConfig;
 use zerolab_core::diagnose::{Advice, Outcome, Step, TestReport};
 use zerolab_core::widget::{ActionInfo, Health, WidgetState};
 use zerolab_ui::report::draw_report;
+use zerolab_ui::tiles::{page_of, paginate, Page};
 use zerolab_ui::{draw, draw_detail, tr, Entry, Fonts, Lang, Mode, Painter, Str, ThemeKind, View};
 use zerostack_platform::Canvas;
 
@@ -227,6 +228,20 @@ impl App {
         (count > 0).then(|| self.selected.min(count - 1))
     }
 
+    /// Pages of the dashboard for the current mode and screen height (named pages from `app.configs`).
+    pub fn pages(&self, count: usize) -> Vec<Page> {
+        let names: Vec<Option<&str>> =
+            (0..count).map(|i| self.configs.get(i).and_then(|c| c.as_ref()).and_then(|c| c.page_name())).collect();
+        paginate(&names, self.mode, self.h)
+    }
+
+    /// Global index of the first tile of `page` (1-based), clamped to the last page; `None` when there is no tile.
+    pub fn page_start(&self, count: usize, page: usize) -> Option<usize> {
+        let pages = self.pages(count);
+        let last = pages.len().checked_sub(1)?;
+        pages[page.saturating_sub(1).min(last)].indices.first().copied()
+    }
+
     /// Shows a finished test report for slot `index`; Esc returns to `back`.
     pub fn show_report(&mut self, report: TestReport, back: ReportBack, index: usize) {
         self.help = false;
@@ -335,13 +350,34 @@ fn apply_dashboard(app: &mut App, action: Action, states: &[WidgetState], now: I
     }
     match action {
         Action::Up | Action::Down | Action::Left | Action::Right => {
-            match keymap::move_selection(app.mode, app.selected, states.len(), action) {
+            let pages = app.pages(states.len());
+            match keymap::move_selection_paged(app.mode, app.selected, states.len(), &pages, action) {
                 Some(next) => {
                     app.selected = next;
                     (Flow::Continue, true)
                 }
                 None => (Flow::Continue, false),
             }
+        }
+        Action::NextPage | Action::PrevPage | Action::Select(_) => {
+            let pages = app.pages(states.len());
+            if states.is_empty() {
+                return (Flow::Continue, false);
+            }
+            let last = states.len() - 1;
+            let current = page_of(&pages, app.selected.min(last)).unwrap_or(0);
+            let target_page = match action {
+                Action::NextPage if pages.len() > 1 => Some((current + 1) % pages.len()),
+                Action::PrevPage if pages.len() > 1 => Some((current + pages.len() - 1) % pages.len()),
+                // 1-9 go to page N; an unknown page (or the page already shown) changes nothing.
+                Action::Select(page) if page < pages.len() && page != current => Some(page),
+                _ => None,
+            };
+            let Some(target_page) = target_page else { return (Flow::Continue, false) };
+            let Some(target) = pages[target_page].indices.first().copied() else { return (Flow::Continue, false) };
+            let changed = target != app.selected;
+            app.selected = target;
+            (Flow::Continue, changed)
         }
         Action::Enter => match app.selected_index(states.len()) {
             Some(index) => {
@@ -360,15 +396,6 @@ fn apply_dashboard(app: &mut App, action: Action, states: &[WidgetState], now: I
         Action::ToggleMode => {
             app.mode = app.mode.next();
             (Flow::Continue, true)
-        }
-        Action::Select(index) => {
-            if index < states.len() {
-                let changed = app.selected != index;
-                app.selected = index;
-                (Flow::Continue, changed)
-            } else {
-                (Flow::Continue, false)
-            }
         }
         Action::ToggleTheme => {
             app.theme = app.theme.next();
@@ -575,7 +602,15 @@ fn draw_band(canvas: &mut Canvas, fonts: &Fonts, app: &App, text: &str, color: z
 }
 
 fn draw_dashboard(canvas: &mut Canvas, fonts: &Fonts, app: &App, names: &[String], states: &[WidgetState]) {
-    let entries: Vec<Entry> = names.iter().zip(states.iter()).map(|(name, state)| Entry::new(name, state)).collect();
+    let entries: Vec<Entry> = names
+        .iter()
+        .zip(states.iter())
+        .enumerate()
+        .map(|(i, (name, state))| {
+            let page = app.configs.get(i).and_then(|c| c.as_ref()).and_then(|c| c.page_name());
+            Entry::new(name, state).with_page(page)
+        })
+        .collect();
     let view = View { lang: app.lang, theme: app.theme, mode: app.mode, selected: app.selected, entries: &entries, help: app.help };
     draw(canvas, fonts, &view);
     if let Some(notice) = &app.notice {
@@ -673,17 +708,122 @@ mod tests {
         assert_eq!(a.theme, ThemeKind::Light);
         assert_eq!(apply(&mut a, Action::ToggleMode, &s), (Flow::Continue, true));
         assert_eq!(a.mode, Mode::List);
-        assert_eq!(apply(&mut a, Action::Select(2), &s), (Flow::Continue, true));
-        assert_eq!(a.selected, 2);
+        // 1-9 are pages, not tiles: one page here, so any page key changes nothing.
+        assert_eq!(apply(&mut a, Action::Select(0), &s), (Flow::Continue, false));
+        assert_eq!(apply(&mut a, Action::Select(1), &s), (Flow::Continue, false));
         assert_eq!(apply(&mut a, Action::Select(9), &s), (Flow::Continue, false));
-        assert_eq!(a.selected, 2);
+        assert_eq!(a.selected, 0);
         assert_eq!(apply(&mut a, Action::Down, &s), (Flow::Continue, true));
-        assert_eq!(a.selected, 3);
+        assert_eq!(a.selected, 1);
         assert_eq!(apply(&mut a, Action::Enter, &s), (Flow::Continue, true));
         assert_eq!(a.screen, Screen::Detail { scroll: 0 });
         assert_eq!(apply(&mut a, Action::Escape, &s), (Flow::Continue, true));
         assert_eq!(a.screen, Screen::Dashboard);
-        assert_eq!(a.selected, 3);
+        assert_eq!(a.selected, 1);
+    }
+
+    #[test]
+    fn tab_and_page_keys_paginate_and_wrap() {
+        // 14 entries at 320x170: three grid pages of 6, 6 and 2.
+        let s: Vec<WidgetState> = (0..14).map(|_| state_with_lines(1)).collect();
+        let mut a = app(vec![None; s.len()]);
+        assert_eq!(a.pages(s.len()).iter().map(Page::len).collect::<Vec<_>>(), [6, 6, 2]);
+        assert_eq!(apply(&mut a, Action::NextPage, &s), (Flow::Continue, true));
+        assert_eq!(a.selected, 6);
+        assert_eq!(apply(&mut a, Action::NextPage, &s), (Flow::Continue, true));
+        assert_eq!(a.selected, 12);
+        assert_eq!(apply(&mut a, Action::NextPage, &s), (Flow::Continue, true));
+        assert_eq!(a.selected, 0, "Tab wraps to the first page");
+        assert_eq!(apply(&mut a, Action::PrevPage, &s), (Flow::Continue, true));
+        assert_eq!(a.selected, 12, "the previous page wraps backwards");
+        assert_eq!(apply(&mut a, Action::Select(1), &s), (Flow::Continue, true));
+        assert_eq!(a.selected, 6);
+        assert_eq!(apply(&mut a, Action::Select(2), &s), (Flow::Continue, true));
+        assert_eq!(a.selected, 12);
+        assert_eq!(apply(&mut a, Action::Select(8), &s), (Flow::Continue, false), "no ninth page");
+        assert_eq!(a.selected, 12);
+        // The current page key is a no-op, even when the selection is not its first tile.
+        a.selected = 7;
+        assert_eq!(apply(&mut a, Action::Select(1), &s), (Flow::Continue, false));
+        assert_eq!(a.selected, 7);
+        // One page: Tab, Shift+Tab and 1-9 do nothing.
+        let one = states();
+        let mut b = app(vec![None; one.len()]);
+        assert_eq!(apply(&mut b, Action::NextPage, &one), (Flow::Continue, false));
+        assert_eq!(apply(&mut b, Action::PrevPage, &one), (Flow::Continue, false));
+        assert_eq!(apply(&mut b, Action::Select(0), &one), (Flow::Continue, false));
+        assert_eq!(b.selected, 0);
+        // No entries at all.
+        let mut empty = app(Vec::new());
+        assert_eq!(apply(&mut empty, Action::NextPage, &[]), (Flow::Continue, false));
+    }
+
+    #[test]
+    fn named_pages_come_first_then_automatic_pages() {
+        let config = zerolab_core::config::parse_config(
+            r#"{"widgets":[
+                {"type":"http","name":"a","url":"http://a.test","page":"Réseau"},
+                {"type":"http","name":"b","url":"http://b.test"},
+                {"type":"http","name":"c","url":"http://c.test","page":"Maison"},
+                {"type":"http","name":"d","url":"http://d.test","page":"Réseau"},
+                {"type":"http","name":"e","url":"http://e.test"},
+                {"type":"http","name":"f","url":"http://f.test","page":"Maison"},
+                {"type":"http","name":"g","url":"http://g.test"},
+                {"type":"http","name":"h","url":"http://h.test"}
+            ]}"#,
+        )
+        .unwrap();
+        let configs: Vec<Option<WidgetConfig>> = config.widgets.into_iter().map(Some).collect();
+        let s: Vec<WidgetState> = (0..8).map(|_| state_with_lines(1)).collect();
+        let mut a = App::new(Lang::En, ThemeKind::Dark, Mode::Grid, 170, configs);
+        let pages = a.pages(s.len());
+        assert_eq!(pages.iter().map(|p| p.name.as_deref()).collect::<Vec<_>>(), [Some("Réseau"), Some("Maison"), None]);
+        assert_eq!(pages.iter().map(|p| p.indices.clone()).collect::<Vec<_>>(), [vec![0, 3], vec![2, 5], vec![1, 4, 6, 7]]);
+        // Page 2 starts on the global index of its first tile (2), not on the page-local slot 0.
+        assert_eq!(apply(&mut a, Action::Select(1), &s), (Flow::Continue, true));
+        assert_eq!(a.selected, 2);
+        // Arrows cross the page edges in display order.
+        assert_eq!(apply(&mut a, Action::Right, &s), (Flow::Continue, true));
+        assert_eq!(a.selected, 5);
+        assert_eq!(apply(&mut a, Action::Right, &s), (Flow::Continue, true));
+        assert_eq!(a.selected, 1, "next page, first slot");
+        assert_eq!(apply(&mut a, Action::Left, &s), (Flow::Continue, true));
+        assert_eq!(a.selected, 5);
+        let names: Vec<String> = ["a", "b", "c", "d", "e", "f", "g", "h"].iter().map(|n| n.to_string()).collect();
+        let fonts = Fonts::fallback();
+        for h in [170, 240] {
+            a.h = h;
+            let mut c = Canvas::new(320, h, 0);
+            draw_screen(&mut c, &fonts, &a, &names, &s);
+            assert_eq!(c.get(0, 0), Some(DARK.background));
+        }
+    }
+
+    #[test]
+    fn detail_report_help_and_actions_keep_the_global_selection() {
+        let s: Vec<WidgetState> = (0..14).map(|_| state_with_lines(2)).collect();
+        let mut a = app(vec![None; s.len()]);
+        a.selected = 8; // third row of the second grid page
+        assert_eq!(a.selected_index(s.len()), Some(8));
+        a.actions = vec![Vec::new(); s.len()];
+        a.actions[8] = vec![ActionInfo { id: "enable", key: 'E', label: "enable blocking", confirm: false }];
+        // Enter opens the detail of the global tile, not of slot 2 of the page.
+        assert_eq!(apply(&mut a, Action::Enter, &s), (Flow::Continue, true));
+        assert_eq!(a.screen, Screen::Detail { scroll: 0 });
+        assert_eq!(apply(&mut a, Action::WidgetKey('E'), &s).0, Flow::Perform { index: 8, id: "enable", label: Str::ActionEnableBlocking });
+        assert_eq!(apply(&mut a, Action::Escape, &s), (Flow::Continue, true));
+        assert_eq!(a.selected, 8);
+        // The report is attached to the same global index.
+        a.show_report(demo_report(&s[8]), ReportBack::Dashboard, 8);
+        assert!(matches!(a.screen, Screen::Report { index: 8, .. }));
+        assert_eq!(apply(&mut a, Action::Escape, &s), (Flow::Continue, true));
+        assert_eq!(a.screen, Screen::Dashboard);
+        // Help opens on the current page and leaves the global selection untouched.
+        assert_eq!(apply(&mut a, Action::ToggleHelp, &s), (Flow::Continue, true));
+        assert!(a.help);
+        assert_eq!(apply(&mut a, Action::Escape, &s), (Flow::Continue, true));
+        assert!(!a.help);
+        assert_eq!(a.selected, 8);
     }
 
     #[test]

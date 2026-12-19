@@ -2,7 +2,7 @@
 //! ZeroLab: a homelab dashboard for the CardputerZero's 320x170 screen.
 //!
 //!   zerolab [--demo] [--png OUT.png] [--size WxH] [--lang fr|en|ja|zh] [--theme dark|light] [--config FILE]
-//!           [--scene dashboard|detail|report|companion|confirm|services|form|connecting|error|picker] [--select N] [--scroll N]
+//!           [--scene dashboard|detail|report|companion|confirm|services|form|connecting|error|picker] [--select N] [--page N] [--scroll N]
 //!   zerolab --add <proxmox|homeassistant|truenas> [--config FILE] [--lang fr|en]
 //!
 //! `--add` runs the Services sign-in wizard on the terminal and exits with its code before opening the framebuffer or
@@ -10,7 +10,7 @@
 //!
 //! `--demo` shows fixed sample tiles (healthy, warning, down and unreachable) without reading a config or the network.
 //! `--png` renders one picture to a file and exits; `--size` defaults to 320x170 and `--scene` to `dashboard`, with
-//! `--select` choosing the tile and `--scroll` the first detail line. The `services`, `form`, `connecting`, `error`
+//! `--select` choosing the tile, `--page` selecting the first tile of page N (1-based) and `--scroll` the first detail line. The `services`, `form`, `connecting`, `error`
 //! and `picker` scenes are sample screens of the Services wizard and of the Home Assistant entity picker on
 //! fictional `.example.test` services (no config, no network); in `picker`, `--select` is the cursor and a non-zero
 //! `--scroll` focuses the filter with a sample text.
@@ -96,6 +96,8 @@ struct Options {
     config: Option<PathBuf>,
     scene: SceneOpt,
     select: usize,
+    /// `--page N`: 1-based page chosen for a `--png` capture (first tile of that page).
+    page: Option<usize>,
     scroll: usize,
     /// `--add <kind> [args...]`: handled by `add_cli` before the UI starts.
     add: Option<(String, Vec<String>)>,
@@ -114,6 +116,7 @@ impl Default for Options {
             config: None,
             scene: SceneOpt::Dashboard,
             select: 0,
+            page: None,
             scroll: 0,
             add: None,
             help: false,
@@ -123,7 +126,7 @@ impl Default for Options {
 
 const USAGE: &str = "\
 usage: zerolab [--demo] [--png OUT.png] [--size WxH] [--lang fr|en|ja|zh] [--theme dark|light] [--config FILE]
-               [--scene dashboard|detail|report|companion|confirm|services|form|connecting|error|picker] [--select N] [--scroll N]
+               [--scene dashboard|detail|report|companion|confirm|services|form|connecting|error|picker] [--select N] [--page N] [--scroll N]
        zerolab --add <proxmox|homeassistant|truenas> [--config FILE] [--lang fr|en]";
 
 fn fail(msg: &str) -> ! {
@@ -193,6 +196,15 @@ fn parse_index(option: &str, text: &str) -> Result<usize, String> {
     text.parse::<usize>().map_err(|_| format!("{option} is too large (got {text:?})"))
 }
 
+fn parse_page(text: &str) -> Result<usize, String> {
+    let page = parse_index("--page", text)?;
+    if page == 0 {
+        Err("--page wants a page number starting at 1 (got 0)".into())
+    } else {
+        Ok(page)
+    }
+}
+
 impl Options {
     /// Parses the arguments after the program name.
     fn parse(args: &[String]) -> Result<Self, String> {
@@ -210,7 +222,7 @@ impl Options {
             match arg {
                 "--demo" => opts.demo = true,
                 "--help" | "-h" => opts.help = true,
-                "--png" | "--size" | "--lang" | "--theme" | "--config" | "--scene" | "--select" | "--scroll" => {
+                "--png" | "--size" | "--lang" | "--theme" | "--config" | "--scene" | "--select" | "--page" | "--scroll" => {
                     let value = args.get(i + 1).ok_or_else(|| format!("{arg} wants a value"))?;
                     match arg {
                         "--png" => opts.png = Some(PathBuf::from(value)),
@@ -224,6 +236,7 @@ impl Options {
                         "--config" => opts.config = Some(PathBuf::from(value)),
                         "--scene" => opts.scene = parse_scene(value)?,
                         "--select" => opts.select = parse_index(arg, value)?,
+                        "--page" => opts.page = Some(parse_page(value)?),
                         "--scroll" => opts.scroll = parse_index(arg, value)?,
                         _ => {}
                     }
@@ -416,6 +429,90 @@ fn demo_entries() -> Vec<(&'static str, WidgetState)> {
                     ("last check down", Health::Down),
                     ("retry in 30 s", Health::Down),
                     ("alerts 1", Health::Down),
+                ],
+            ),
+        ),
+        (
+            "Jellyfin",
+            with_lines(
+                sample(Health::Ok, "2 streams", "transcode direct"),
+                &[
+                    ("films 412", Health::Ok),
+                    ("series 38", Health::Ok),
+                    ("users 5", Health::Ok),
+                    ("transcodes 1", Health::Warn),
+                    ("lecture en cours", Health::Ok),
+                    ("derniere analyse hier", Health::Ok),
+                ],
+            ),
+        ),
+        (
+            "Immich",
+            with_lines(
+                sample(Health::Ok, "18 420", "photos et videos"),
+                &[
+                    ("photos 17 900", Health::Ok),
+                    ("videos 520", Health::Ok),
+                    ("espace 64 %", Health::Ok),
+                    ("sauvegarde OK", Health::Ok),
+                    ("indexation a jour", Health::Ok),
+                    ("utilisateurs 4", Health::Ok),
+                ],
+            ),
+        ),
+        (
+            "Scanner",
+            with_lines(
+                sample(Health::Warn, "en attente", "bac vide"),
+                &[
+                    ("derniere page hier", Health::Ok),
+                    ("encre noire 18 %", Health::Warn),
+                    ("encre couleur 54 %", Health::Ok),
+                    ("bourrage 0", Health::Ok),
+                    ("mode economie", Health::Ok),
+                    ("nettoyage conseille", Health::Warn),
+                ],
+            ),
+        ),
+        (
+            "Meteo",
+            with_lines(
+                sample(Health::Ok, "17 °C", "ciel degage"),
+                &[
+                    ("vent 12 km/h", Health::Ok),
+                    ("humidite 58 %", Health::Ok),
+                    ("pluie 10 %", Health::Ok),
+                    ("pression 1014 hPa", Health::Ok),
+                    ("UV faible", Health::Ok),
+                    ("releve 1 min", Health::Ok),
+                ],
+            ),
+        ),
+        (
+            "Onduleur",
+            with_lines(
+                sample(Health::Warn, "42 min", "autonomie batterie"),
+                &[
+                    ("charge 78 %", Health::Warn),
+                    ("tension 228 V", Health::Ok),
+                    ("charge 35 %", Health::Ok),
+                    ("batterie 3 ans", Health::Warn),
+                    ("aucune coupure", Health::Ok),
+                    ("test mensuel OK", Health::Ok),
+                ],
+            ),
+        ),
+        (
+            "Sauvegarde",
+            with_lines(
+                sample(Health::Ok, "il y a 2 h", "copie hors site"),
+                &[
+                    ("derniere copie OK", Health::Ok),
+                    ("fichiers 92 140", Health::Ok),
+                    ("volume 1.4 To", Health::Ok),
+                    ("chiffrement actif", Health::Ok),
+                    ("prochaine 04:00", Health::Ok),
+                    ("verification OK", Health::Ok),
                 ],
             ),
         ),
@@ -759,11 +856,16 @@ fn render_png(opts: &Options, out: &Path) {
     if !names.is_empty() {
         // `--demo --scene detail` shows the first tile with visible actions (Pi-hole) unless another is selected.
         let default_with_actions = opts.demo && opts.scene == SceneOpt::Detail && opts.select == 0;
-        let selected = if default_with_actions {
+        let mut selected = if default_with_actions {
             names.iter().position(|name| name == "Pi-hole" || name == "AdGuard").unwrap_or(0)
         } else {
             opts.select.min(names.len() - 1)
         };
+        if let Some(page_number) = opts.page {
+            if let Some(index) = app.page_start(names.len(), page_number) {
+                selected = index;
+            }
+        }
         app.selected = selected;
         match opts.scene {
             SceneOpt::Dashboard
@@ -1449,9 +1551,9 @@ mod tests {
         let d = opts(&[]).unwrap();
         assert_eq!((d.w, d.h), (320, 170));
         assert!(!d.demo && d.png.is_none() && d.lang.is_none() && d.theme.is_none() && d.config.is_none());
-        assert_eq!((d.scene, d.select, d.scroll), (SceneOpt::Dashboard, 0, 0));
+        assert_eq!((d.scene, d.select, d.page, d.scroll), (SceneOpt::Dashboard, 0, None, 0));
         assert_eq!((d.add.as_ref(), d.help), (None, false));
-        assert!(usage().contains("--add") && usage().contains("proxmox|homeassistant|truenas"));
+        assert!(usage().contains("--add") && usage().contains("proxmox|homeassistant|truenas") && usage().contains("--page"));
         let help = opts(&["--help"]).unwrap();
         assert!(help.help && help.add.is_none());
         let add = opts(&["--add", "proxmox", "--config", "/tmp/services.json", "--lang", "en"]).unwrap();
@@ -1483,6 +1585,8 @@ mod tests {
             "detail",
             "--select",
             "3",
+            "--page",
+            "2",
             "--scroll",
             "2",
         ])
@@ -1495,6 +1599,7 @@ mod tests {
         assert_eq!(o.config.as_deref(), Some(Path::new("/tmp/conf.json")));
         assert_eq!(o.scene, SceneOpt::Detail);
         assert_eq!(o.select, 3);
+        assert_eq!(o.page, Some(2));
         assert_eq!(o.scroll, 2);
         for scene in ["dashboard", "detail", "report", "companion", "confirm", "services", "form", "connecting", "error", "picker"] {
             assert_eq!(opts(&["--scene", scene]).unwrap().scene, parse_scene(scene).unwrap());
@@ -1511,6 +1616,10 @@ mod tests {
             vec!["--select", "x"],
             vec!["--select", "-1"],
             vec!["--select"],
+            vec!["--page", "0"],
+            vec!["--page", "-1"],
+            vec!["--page", "x"],
+            vec!["--page"],
             vec!["--scroll", "1.5"],
             vec!["--scroll"],
             vec!["--bogus"],
@@ -1525,7 +1634,7 @@ mod tests {
     #[test]
     fn demo_has_healthy_warning_down_and_unreachable_tiles() {
         let entries = demo_entries();
-        assert!(entries.len() >= 6);
+        assert!(entries.len() >= 14, "three pages of six at 320x170 plus room to spare");
         assert!(entries.iter().any(|(_, s)| s.health == Health::Ok));
         assert!(entries.iter().any(|(_, s)| s.health == Health::Warn));
         assert!(entries.iter().any(|(_, s)| s.health == Health::Down));
@@ -1539,6 +1648,14 @@ mod tests {
             && !s.detail.contains("http://")
             && !s.detail.contains("https://")
             && s.lines.iter().all(|l| !l.text.contains("http://") && !l.text.contains("https://") && !l.text.contains('@'))));
+        // automatic pagination gives at least three pages on the built-in screen and two on the external panel
+        let names: Vec<Option<&str>> = entries.iter().map(|_| None).collect();
+        let p170 = zerolab_ui::tiles::paginate(&names, Mode::Grid, SCREEN_H);
+        let p240 = zerolab_ui::tiles::paginate(&names, Mode::Grid, EXT_H);
+        assert!(p170.len() >= 3, "{} pages at 170", p170.len());
+        assert_eq!(p240.len(), entries.len().div_ceil(9));
+        assert!(p170.iter().all(|p| p.len() <= 6));
+        assert!(p240.iter().all(|p| p.len() <= 9));
     }
 
     #[test]
@@ -1557,6 +1674,42 @@ mod tests {
         let _ = fs::remove_file(&path);
         assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
         assert!(bytes.len() > o.w as usize * o.h as usize / 8, "a real picture, not an empty PNG");
+    }
+
+    #[test]
+    fn page_option_renders_the_requested_page() {
+        let dir = std::env::temp_dir();
+        let mut bytes = Vec::new();
+        for page in [1usize, 2, 3] {
+            let path = dir.join(format!("zerolab-app-page-{}-{page}.png", std::process::id()));
+            // Pin language and theme so a settings file (or another test changing HOME) cannot alter the capture.
+            let opts = Options { demo: true, page: Some(page), lang: Some(Lang::En), theme: Some(ThemeKind::Dark), ..Options::default() };
+            render_png(&opts, &path);
+            let picture = fs::read(&path).unwrap();
+            let _ = fs::remove_file(&path);
+            assert!(picture.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]), "page {page}");
+            bytes.push(picture);
+        }
+        assert_ne!(bytes[0], bytes[1], "page 2 is not page 1");
+        assert_ne!(bytes[1], bytes[2], "page 3 is not page 2");
+        // An out-of-range page is clamped to the last page, like --select clamps to the last tile.
+        let path = dir.join(format!("zerolab-app-page-{}-far.png", std::process::id()));
+        let opts = Options { demo: true, page: Some(99), lang: Some(Lang::En), theme: Some(ThemeKind::Dark), ..Options::default() };
+        render_png(&opts, &path);
+        let far = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        assert_eq!(far, bytes[2], "page 99 falls back to the last page");
+        // `page_start` clamps and reports the global index of the page's first tile (14 demo tiles, 3 pages at 170).
+        let app = App::new(Lang::En, ThemeKind::Dark, Mode::Grid, 170, Vec::new());
+        assert_eq!(app.page_start(14, 1), Some(0));
+        assert_eq!(app.page_start(14, 2), Some(6));
+        assert_eq!(app.page_start(14, 3), Some(12));
+        assert_eq!(app.page_start(14, 99), Some(12));
+        assert_eq!(app.page_start(0, 1), None);
+        // The 320x240 panel fits 9 tiles per page: the second page starts at index 9.
+        let tall = App::new(Lang::En, ThemeKind::Dark, Mode::Grid, 240, Vec::new());
+        assert_eq!(tall.page_start(14, 2), Some(9));
+        assert_eq!(tall.page_start(14, 3), Some(9), "only two pages on the external-size grid");
     }
 
     /// A test environment: `HOME`, `ZEROLAB_CONFIG`, `ZEROLAB_EXT_FILE` and `ZEROLAB_MIN_OFF_MS=0`, restored on drop.

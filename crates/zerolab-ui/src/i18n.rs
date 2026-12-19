@@ -69,15 +69,16 @@ strings! {
     StateWarn: "À vérifier", "Check", "注意", "注意";
     StateDown: "Hors ligne", "Offline", "オフライン", "离线";
     HelpTitle: "Aide", "Help", "ヘルプ", "帮助";
-    HelpBody: "Grille : 6 tuiles (3x2) - Liste : 7 lignes.\n←→↑↓ ou F Z X C : déplacer la sélection.\nEnter : détail - K : tester la connexion.\nE : écran externe - L : grille/liste.\nT : thème - R : actualiser - 1-9 : tuile.\nActions : P/O/A, Shift+E active (tuile, détail).\nH ou ? : aide - Esc : retour ou quitter.",
-        "Grid: 6 tiles (3x2) - List: 7 rows.\n←→↑↓ or F Z X C : move the selection.\nEnter: detail - K: test the connection.\nE: external screen - L: grid/list.\nT: theme - R: refresh - 1-9: tile.\nActions: P/O/A, Shift+E enables (tile, detail).\nH or ?: help - Esc: back or quit.",
-        "グリッド：6枚（3x2）- リスト：7行。\n←→↑↓ または F Z X C ：選択を移動。\nEnter：詳細 - K：接続テスト。\nE：外部画面 - L：グリッド/リスト。\nT：テーマ - R：更新 - 1-9：タイル。\n操作：P/O/A、Shift+E 有効化（タイル/詳細）。\nH または ?：ヘルプ - Esc：戻る・終了。",
-        "网格：6个（3x2）- 列表：7行。\n←→↑↓ 或 F Z X C ：移动选择。\nEnter：详情 - K：测试连接。\nE：外屏 - L：网格/列表。\nT：主题 - R：刷新 - 1-9：磁贴。\n操作：P/O/A、Shift+E 启用（磁贴/详情）。\nH 或 ?：帮助 - Esc：返回或退出。";
+    HelpBody: "←→↑↓ ou F Z X C : déplacer la sélection.\nTab : page suivante - , : page précédente - 1-9 : page N.\nEnter : détail - K : tester la connexion.\nE : écran externe - L : grille/liste.\nT : thème - R : actualiser - H ou ? : aide.\nActions : P/O/A, Shift+E active (tuile, détail).\nEsc : retour ou quitter.",
+        "←→↑↓ or F Z X C: move the selection.\nTab: next page - ,: previous page - 1-9: page N.\nEnter: detail - K: test the connection.\nE: external screen - L: grid/list.\nT: theme - R: refresh - H or ?: help.\nActions: P/O/A, Shift+E enables (tile, detail).\nEsc: back or quit.",
+        "←→↑↓ または F Z X C ：選択を移動。\nTab：次のページ - ,：前のページ - 1-9：ページ N。\nEnter：詳細 - K：接続テスト。\nE：外部画面 - L：グリッド/リスト。\nT：テーマ - R：更新 - H または ?：ヘルプ。\n操作：P/O/A、Shift+E 有効化（タイル/詳細）。\nEsc：戻る・終了。",
+        "←→↑↓ 或 F Z X C ：移动选择。\nTab：下一页 - ,：上一页 - 1-9：第 N 页。\nEnter：详情 - K：测试连接。\nE：外屏 - L：网格/列表。\nT：主题 - R：刷新 - H 或 ?：帮助。\n操作：P/O/A、Shift+E 启用（磁贴/详情）。\nEsc：返回或退出。";
     ModeGrid: "Grille", "Grid", "グリッド", "网格";
     ModeList: "Liste", "List", "リスト", "列表";
     HintMove: "déplacer", "move", "移動", "移动";
     HintMode: "grille/liste", "grid/list", "グリッド/リスト", "网格/列表";
     HintPage: "page suivante", "next page", "次のページ", "下一页";
+    HintPages: "page N", "page N", "ページ N", "第 N 页";
     HintView: "détail", "detail", "詳細", "详情";
     HintHelp: "aide", "help", "ヘルプ", "帮助";
     HintTheme: "thème", "theme", "テーマ", "主题";
@@ -233,12 +234,13 @@ mod tests {
         for lang in LANGS {
             assert_eq!(tr(lang, Str::HintMode), ["grille/liste", "grid/list", "グリッド/リスト", "网格/列表"][lang as usize]);
             assert_eq!(tr(lang, Str::HintPage), ["page suivante", "next page", "次のページ", "下一页"][lang as usize]);
+            assert_eq!(tr(lang, Str::HintPages), ["page N", "page N", "ページ N", "第 N 页"][lang as usize]);
             assert_eq!(tr(lang, Str::HintTheme), ["thème", "theme", "テーマ", "主题"][lang as usize]);
             let help = tr(lang, Str::HelpBody);
-            for key in ["←→↑↓", "F Z X C", "Enter", "K", "E", "L", "T", "H", "?", "Esc"] {
+            for key in ["←→↑↓", "F Z X C", "Enter", "K", "E", "L", "T", "H", "?", "Esc", "Tab", "1-9", ","] {
                 assert!(help.contains(key), "{lang:?}: {key:?} missing from {help}");
             }
-            assert!(!help.contains("langue") && !help.contains("language") && !help.contains("Tab"), "{lang:?}: {help}");
+            assert!(!help.contains("langue") && !help.contains("language"), "{lang:?}: {help}");
         }
     }
 
