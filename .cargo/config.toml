@@ -1,0 +1,7 @@
+# Cross build for the CardputerZero:
+#   cargo build --release --target aarch64-unknown-linux-gnu
+# Statically linked, so the host/device libc versions do not matter.
+# The Cortex-A53 of the CM0 has no AES/SHA-2 extension: code built with them dies there with SIGILL.
+[target.aarch64-unknown-linux-gnu]
+linker = "aarch64-linux-gnu-gcc"
+rustflags = ["-C", "target-feature=+crt-static", "-C", "target-cpu=cortex-a53", "-C", "target-feature=-aes,-sha2"]

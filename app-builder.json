@@ -1,0 +1,20 @@
+{
+  "app_name": "ZeroLab",
+  "package_name": "zerolab",
+  "version": "0.1.0",
+  "description": "Homelab dashboard for the CardputerZero",
+  "store": {
+    "summary": "Pi-hole, Proxmox, Docker, TrueNAS, Home Assistant and more as coloured tiles",
+    "description": "TODO",
+    "categories": ["Utilities"],
+    "screenshots": [],
+    "icon": "packaging/icon.png",
+    "license": "MIT",
+    "source_repo": "https://github.com/sukoshi1507/ZeroLab",
+    "author": { "github": "sukoshi1507", "display_name": "sukoshi1507" },
+    "share_code": "ZLAB",
+    "permissions": { "camera": false, "microphone": false, "imu": false, "network": true, "additional_hardware": false, "background_service": false, "external_display": true },
+    "locales": {}
+  },
+  "bin_name": "zerolab"
+}

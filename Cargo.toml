@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/zerolab-core", "crates/zerolab-ui", "crates/zerolab-ext", "crates/zerolab-app", "crates/zerostack-platform"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+
+[workspace.dependencies]
+# pinned by commit (tag v0.3.0): a tag can move, a commit cannot
+zerostack-cardputer3d = { git = "https://github.com/sukoshi1507/zerostack-cardputer3d", rev = "fc0c72d3a9fea25af8796290022ae689b77675ac" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.lints.clippy]
+elidable_lifetime_names = "warn"
+needless_pass_by_value = "warn"
+unchecked_time_subtraction = "warn"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
