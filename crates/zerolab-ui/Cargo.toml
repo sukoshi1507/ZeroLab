@@ -1,0 +1,16 @@
+[package]
+name = "zerolab-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ZeroLab screens: tiles, detail views, Services wizard. Draws on a canvas of any size."
+
+[dependencies]
+zerolab-core = { path = "../zerolab-core" }
+zerostack-platform = { path = "../zerostack-platform" }
+ab_glyph = "0.2"
+memmap2 = "0.9"
+
+[lints]
+workspace = true
