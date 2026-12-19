@@ -1,0 +1,20 @@
+[package]
+name = "zerolab-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ZeroLab binary: loop, framebuffer, keyboard, pollers"
+
+[[bin]]
+name = "zerolab"
+path = "src/main.rs"
+
+[dependencies]
+zerolab-core = { path = "../zerolab-core" }
+zerolab-ui = { path = "../zerolab-ui" }
+zerolab-ext = { path = "../zerolab-ext" }
+zerostack-platform = { path = "../zerostack-platform" }
+
+[lints]
+workspace = true
