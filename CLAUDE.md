@@ -33,6 +33,9 @@ State 2026-12-19 (evening): 19 widget types (http, tcp, pihole, adguard, docker,
 ## Rules
 Never commit the device address, tokens, passwords. Test on device with the owner looking. Publish (`czdev`, tags, push) only on explicit decision. Reread agent work (fmt, clippy, tests, render).
 
+## Store (2026-12-25)
+First submission: CardputerZero/packages#1969 (rev5 = 0.1.0-rev5, category System Tools, CI passed), waiting for a human maintainer. Video link posted in the PR (asset of GitHub release `v0.1.0`, which also holds the rev5 `.deb`; `dist/ZeroLab_demo.mp4` = metadata-free copy of the owner's `IMG_3101.MOV`, never publish the `.MOV`). Keep the fork `sukoshi1507/packages` and its `czdev-buffer` release until the version is in the store. czdev: `~/AppBuilder` (re-cloned); `czdev login` needs a real terminal (no output under `!`); this machine has no global git identity, so run publish with `GIT_AUTHOR_NAME/EMAIL` and `GIT_COMMITTER_NAME/EMAIL` set to the noreply identity, plus the `GIT_CONFIG_*` https rewrite. Later updates: bump rev, `czdev publish --deb`, merge automatically.
+
 ## Reprise (handoff 2026-12-20, written before a /clear)
 
 **Where things stand.** Git repo `main`, 7 commits, pushed to `sukoshi1507/ZeroLab`, made PUBLIC on 2026-12-25 for the Store publication (owner's decision). Identity: `sukoshi1507 <17269210+sukoshi1507@users.noreply.github.com>`. Last green state before the pages work: fmt, clippy -D warnings, 353 tests. Packages built so far: rev1..rev4 in `dist/` (ignored by git); the device (installed rev2) has `/tmp/zerolab.deb` = rev4, **not installed**: `sudo` needs the owner.
