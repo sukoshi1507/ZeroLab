@@ -35,7 +35,7 @@ Never commit the device address, tokens, passwords. Test on device with the owne
 
 ## Reprise (handoff 2026-12-20, written before a /clear)
 
-**Where things stand.** Git repo `main`, 7 commits, pushed to the PRIVATE repo `sukoshi1507/ZeroLab` (stays private until the Store publication, owner's decision). Identity: `sukoshi1507 <17269210+sukoshi1507@users.noreply.github.com>`. Last green state before the pages work: fmt, clippy -D warnings, 353 tests. Packages built so far: rev1..rev4 in `dist/` (ignored by git); the device (installed rev2) has `/tmp/zerolab.deb` = rev4, **not installed**: `sudo` needs the owner.
+**Where things stand.** Git repo `main`, 7 commits, pushed to `sukoshi1507/ZeroLab`, made PUBLIC on 2026-12-25 for the Store publication (owner's decision). Identity: `sukoshi1507 <17269210+sukoshi1507@users.noreply.github.com>`. Last green state before the pages work: fmt, clippy -D warnings, 353 tests. Packages built so far: rev1..rev4 in `dist/` (ignored by git); the device (installed rev2) has `/tmp/zerolab.deb` = rev4, **not installed**: `sudo` needs the owner.
 
 **Pages are done, committed and pushed** (2026-12-20, 94+185+58 tests, PNGs looked at: Tab next page, `,` previous page, 1-9 go to page N, L grid/list, `page` name in the config, `N/M` in the title bar, 6 tiles per page at 320x170 and 9 at 320x240, `--demo --page N`). Footers at 320x170 no longer show K and E hints on the dashboard (no room): they are in the help (H). The working tree was clean after the push. Packages: rev5 = everything up to the pages; it was copied to the device as `/tmp/zerolab.deb` if the device was reachable (not installed).
 
